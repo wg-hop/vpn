@@ -1,0 +1,11 @@
+[Interface]
+PrivateKey = {{ wg_iface_private_key }}
+Address = 10.70.0.2/30, fd00:70::2/126
+Table = {{ wg_policy_table }}
+DNS = {{ dns_backhaul_v4 }}, {{ dns_backhaul_v6 }}
+
+[Peer]
+PublicKey = {{ peer_wg_up_public_key }}
+Endpoint = {{ vps_hop2_endpoint }}:{{ wg_backhaul_port }}
+AllowedIPs = 0.0.0.0/0, ::/0
+PersistentKeepalive = 25

@@ -1,0 +1,11 @@
+---
+all:
+  children:
+    wg_double:
+      hosts:
+        vps_hop1:
+          ansible_host: 192.0.2.10
+          ansible_user: root
+        vps_hop2:
+          ansible_host: 192.0.2.11
+          ansible_user: root

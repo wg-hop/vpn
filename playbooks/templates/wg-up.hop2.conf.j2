@@ -1,0 +1,8 @@
+[Interface]
+PrivateKey = {{ wg_iface_private_key }}
+Address = 10.70.0.1/30, fd00:70::1/126
+ListenPort = {{ wg_backhaul_port }}
+
+[Peer]
+PublicKey = {{ peer_wg_up_public_key }}
+AllowedIPs = 10.70.0.2/32, fd00:70::2/128, {{ wg_client_v4_net }}, {{ wg_client_v6_net }}

@@ -1,0 +1,12 @@
+[Interface]
+PrivateKey = {{ export_client_private_key }}
+Address = 10.66.66.{{ wg_v4_client_host }}/32, fd00:66::{{ wg_v6_client_suffix }}/128
+DNS = {{ dns_clients_push }}
+MTU = {{ wg_client_mtu }}
+
+[Peer]
+PublicKey = {{ export_server_public_key }}
+PresharedKey = {{ export_client_psk }}
+Endpoint = {{ vps_hop1_endpoint }}:{{ wg_clients_port }}
+AllowedIPs = 0.0.0.0/0, ::/0
+PersistentKeepalive = 25

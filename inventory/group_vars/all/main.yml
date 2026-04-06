@@ -1,0 +1,19 @@
+---
+wg_clients_port: 51820
+wg_backhaul_port: 51822
+wg_policy_table: "51821"
+wg_client_mtu: 1280
+
+wg_client_v4_net: "10.66.66.0/24"
+wg_client_v6_net: "fd00:66::/64"
+
+wg_v4_server: "10.66.66.1"
+wg_v6_server: "fd00:66::1"
+wg_v4_client_host: "2"
+wg_v6_client_suffix: "2"
+
+dns_backhaul_v4: "1.1.1.1"
+dns_backhaul_v6: "2606:4700:4700::1111"
+dns_clients_push: "9.9.9.9, 2620:fe::fe"
+
+wg_first_client_name: "client1"

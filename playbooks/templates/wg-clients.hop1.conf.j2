@@ -1,0 +1,12 @@
+[Interface]
+PrivateKey = {{ wg_iface_private_key }}
+Address = {{ wg_v4_server }}/24, {{ wg_v6_server }}/64
+ListenPort = {{ wg_clients_port }}
+MTU = {{ wg_client_mtu }}
+PostUp = /bin/sh -c 'ip rule add from 10.66.66.0/24 lookup {{ wg_policy_table }} 2>/dev/null || true; ip -6 rule add from fd00:66::/64 lookup {{ wg_policy_table }} 2>/dev/null || true; ip route replace table {{ wg_policy_table }} default dev wg-up; ip -6 route replace table {{ wg_policy_table }} ::/0 dev wg-up'
+PostDown = /bin/sh -c 'ip rule del from 10.66.66.0/24 lookup {{ wg_policy_table }} 2>/dev/null || true; ip -6 rule del from fd00:66::/64 lookup {{ wg_policy_table }} 2>/dev/null || true; ip route del default table {{ wg_policy_table }} dev wg-up 2>/dev/null || true; ip -6 route del default table {{ wg_policy_table }} dev wg-up 2>/dev/null || true'
+
+[Peer]
+PublicKey = {{ peer_client_public_key }}
+PresharedKey = {{ peer_client_psk }}
+AllowedIPs = 10.66.66.{{ wg_v4_client_host }}/32, fd00:66::{{ wg_v6_client_suffix }}/128

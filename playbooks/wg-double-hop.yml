@@ -1,0 +1,295 @@
+---
+- name: vps_hop1 (vps_ru) — ключи WireGuard
+  hosts: vps_hop1
+  become: true
+  gather_facts: true
+  tasks:
+    - name: Отключить nftables
+      ansible.builtin.systemd:
+        name: nftables
+        enabled: false
+        state: stopped
+      failed_when: false
+
+    - name: Пакеты (vps_hop1)
+      ansible.builtin.apt:
+        name:
+          - wireguard
+          - wireguard-tools
+          - iptables-persistent
+          - resolvconf
+        state: present
+        update_cache: true
+
+    - name: Каталог ключей
+      ansible.builtin.file:
+        path: /etc/wireguard/keys
+        state: directory
+        mode: "0700"
+
+    - name: Сгенерировать ключи (wg-up, wg-clients, первый клиент, PSK)
+      ansible.builtin.shell: |
+        set -euo pipefail
+        umask 077
+        [ -f /etc/wireguard/keys/wg-up.private ] || wg genkey > /etc/wireguard/keys/wg-up.private
+        wg pubkey < /etc/wireguard/keys/wg-up.private > /etc/wireguard/keys/wg-up.public
+        [ -f /etc/wireguard/keys/wg-clients.private ] || wg genkey > /etc/wireguard/keys/wg-clients.private
+        wg pubkey < /etc/wireguard/keys/wg-clients.private > /etc/wireguard/keys/wg-clients.public
+        [ -f /etc/wireguard/keys/{{ wg_first_client_name }}.private ] || wg genkey > /etc/wireguard/keys/{{ wg_first_client_name }}.private
+        wg pubkey < /etc/wireguard/keys/{{ wg_first_client_name }}.private > /etc/wireguard/keys/{{ wg_first_client_name }}.public
+        [ -f /etc/wireguard/keys/{{ wg_first_client_name }}.psk ] || wg genpsk > /etc/wireguard/keys/{{ wg_first_client_name }}.psk
+      args:
+        executable: /bin/bash
+        creates: /etc/wireguard/keys/wg-up.private
+
+    - name: Публичный ключ wg-up (для vps_hop2)
+      ansible.builtin.slurp:
+        src: /etc/wireguard/keys/wg-up.public
+      register: sl_v1_up_pub
+
+    - name: Публичный ключ wg-clients (для экспорта клиенту)
+      ansible.builtin.slurp:
+        src: /etc/wireguard/keys/wg-clients.public
+      register: sl_v1_cl_pub
+
+    - name: Зафиксировать публичные ключи в hostvars
+      ansible.builtin.set_fact:
+        wg_up_public_key: "{{ sl_v1_up_pub.content | b64decode | trim }}"
+        wg_clients_public_key: "{{ sl_v1_cl_pub.content | b64decode | trim }}"
+
+- name: vps_hop2 — backhaul wg-up, sysctl, NAT
+  hosts: vps_hop2
+  become: true
+  gather_facts: true
+  vars:
+    wg_second_hop_conntrack: true
+  tasks:
+    - name: Отключить nftables
+      ansible.builtin.systemd:
+        name: nftables
+        enabled: false
+        state: stopped
+      failed_when: false
+
+    - name: Пакеты (vps_hop2)
+      ansible.builtin.apt:
+        name:
+          - wireguard
+          - wireguard-tools
+          - iptables-persistent
+        state: present
+        update_cache: true
+
+    - name: Каталог ключей
+      ansible.builtin.file:
+        path: /etc/wireguard/keys
+        state: directory
+        mode: "0700"
+
+    - name: Ключ wg-up (vps_hop2)
+      ansible.builtin.shell: |
+        set -euo pipefail
+        umask 077
+        [ -f /etc/wireguard/keys/wg-up.private ] || wg genkey > /etc/wireguard/keys/wg-up.private
+        wg pubkey < /etc/wireguard/keys/wg-up.private > /etc/wireguard/keys/wg-up.public
+      args:
+        executable: /bin/bash
+        creates: /etc/wireguard/keys/wg-up.private
+
+    - name: Публичный ключ wg-up (vps_hop2)
+      ansible.builtin.slurp:
+        src: /etc/wireguard/keys/wg-up.public
+      register: sl_v2_up_pub
+
+    - name: Зафиксировать публичный ключ vps_hop2
+      ansible.builtin.set_fact:
+        wg_up_public_key: "{{ sl_v2_up_pub.content | b64decode | trim }}"
+
+    - name: Приватный ключ для шаблона wg-up.conf
+      ansible.builtin.slurp:
+        src: /etc/wireguard/keys/wg-up.private
+      register: sl_v2_up_priv
+
+    - name: /etc/wireguard/wg-up.conf
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/templates/wg-up.hop2.conf.j2"
+        dest: /etc/wireguard/wg-up.conf
+        mode: "0600"
+      vars:
+        wg_iface_private_key: "{{ sl_v2_up_priv.content | b64decode | trim }}"
+        peer_wg_up_public_key: "{{ hostvars['vps_hop1']['wg_up_public_key'] }}"
+
+    - name: sysctl 90-wg-core.conf
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/templates/sysctl-90-wg-core.conf.j2"
+        dest: /etc/sysctl.d/90-wg-core.conf
+        mode: "0644"
+
+    - name: sysctl --system
+      ansible.builtin.command: sysctl --system
+      changed_when: false
+
+    - name: NAT и FORWARD (vps_hop2)
+      ansible.builtin.shell: |
+        set -euo pipefail
+        WAN="{{ ansible_default_ipv4.interface }}"
+        iptables -C FORWARD -i wg-up -o "$WAN" -j ACCEPT 2>/dev/null || iptables -A FORWARD -i wg-up -o "$WAN" -j ACCEPT
+        iptables -C FORWARD -i "$WAN" -o wg-up -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || \
+          iptables -A FORWARD -i "$WAN" -o wg-up -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+        iptables -t nat -C POSTROUTING -s {{ wg_client_v4_net }} -o "$WAN" -j MASQUERADE 2>/dev/null || \
+          iptables -t nat -A POSTROUTING -s {{ wg_client_v4_net }} -o "$WAN" -j MASQUERADE
+        ip6tables -t nat -C POSTROUTING -s {{ wg_client_v6_net }} -o "$WAN" -j MASQUERADE 2>/dev/null || \
+          ip6tables -t nat -A POSTROUTING -s {{ wg_client_v6_net }} -o "$WAN" -j MASQUERADE || true
+        iptables -C FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || \
+          iptables -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
+        ip6tables -C FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || \
+          ip6tables -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
+        iptables -C INPUT -p udp --dport {{ wg_backhaul_port }} -j ACCEPT 2>/dev/null || \
+          iptables -A INPUT -p udp --dport {{ wg_backhaul_port }} -j ACCEPT
+        command -v netfilter-persistent >/dev/null 2>&1 && netfilter-persistent save || true
+      args:
+        executable: /bin/bash
+      changed_when: true
+
+    - name: wg-quick@wg-up
+      ansible.builtin.systemd:
+        name: wg-quick@wg-up
+        enabled: true
+        state: started
+
+- name: vps_hop1 (vps_ru) — wg-up, wg-clients, policy routing, firewall
+  hosts: vps_hop1
+  become: true
+  gather_facts: true
+  tasks:
+    - name: Slurp wg-up.private
+      ansible.builtin.slurp:
+        src: /etc/wireguard/keys/wg-up.private
+      register: sl_v1_up_priv
+    - name: Slurp wg-clients.private
+      ansible.builtin.slurp:
+        src: /etc/wireguard/keys/wg-clients.private
+      register: sl_v1_cl_priv
+    - name: Slurp client private
+      ansible.builtin.slurp:
+        src: "/etc/wireguard/keys/{{ wg_first_client_name }}.private"
+      register: sl_client_priv
+    - name: Slurp client PSK
+      ansible.builtin.slurp:
+        src: "/etc/wireguard/keys/{{ wg_first_client_name }}.psk"
+      register: sl_client_psk
+
+    - name: /etc/wireguard/wg-up.conf
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/templates/wg-up.hop1.conf.j2"
+        dest: /etc/wireguard/wg-up.conf
+        mode: "0600"
+      vars:
+        wg_iface_private_key: "{{ sl_v1_up_priv.content | b64decode | trim }}"
+        peer_wg_up_public_key: "{{ hostvars['vps_hop2']['wg_up_public_key'] }}"
+        vps_hop2_endpoint: "{{ hostvars['vps_hop2']['ansible_host'] }}"
+
+    - name: Публичный ключ клиента (wg pubkey)
+      ansible.builtin.command:
+        cmd: wg pubkey
+        stdin: "{{ sl_client_priv.content | b64decode | trim }}"
+      register: cmd_client_pub
+      changed_when: false
+
+    - name: /etc/wireguard/wg-clients.conf
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/templates/wg-clients.hop1.conf.j2"
+        dest: /etc/wireguard/wg-clients.conf
+        mode: "0600"
+      vars:
+        wg_iface_private_key: "{{ sl_v1_cl_priv.content | b64decode | trim }}"
+        peer_client_public_key: "{{ cmd_client_pub.stdout | trim }}"
+        peer_client_psk: "{{ sl_client_psk.content | b64decode | trim }}"
+
+    - name: Каталог drop-in wg-quick@wg-clients
+      ansible.builtin.file:
+        path: /etc/systemd/system/wg-quick@wg-clients.service.d
+        state: directory
+        mode: "0755"
+
+    - name: wg-clients после wg-up
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/wg-quick@wg-clients.service.d/10-after-wg-up.conf
+        content: |
+          [Unit]
+          After=wg-quick@wg-up.service
+          Requires=wg-quick@wg-up.service
+        mode: "0644"
+
+    - name: systemd reload
+      ansible.builtin.systemd:
+        daemon_reload: true
+
+    - name: sysctl 90-wg-core.conf
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/templates/sysctl-90-wg-core.conf.j2"
+        dest: /etc/sysctl.d/90-wg-core.conf
+        mode: "0644"
+
+    - name: sysctl --system
+      ansible.builtin.command: sysctl --system
+      changed_when: false
+
+    - name: INPUT UDP (клиенты) и TCPMSS (vps_hop1)
+      ansible.builtin.shell: |
+        set -euo pipefail
+        iptables -C INPUT -p udp --dport {{ wg_clients_port }} -j ACCEPT 2>/dev/null || iptables -A INPUT -p udp --dport {{ wg_clients_port }} -j ACCEPT
+        iptables -C FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || \
+          iptables -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
+        ip6tables -C FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || \
+          ip6tables -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
+        command -v netfilter-persistent >/dev/null 2>&1 && netfilter-persistent save || true
+      args:
+        executable: /bin/bash
+      changed_when: true
+
+    - name: wg-quick@wg-up
+      ansible.builtin.systemd:
+        name: wg-quick@wg-up
+        enabled: true
+        state: started
+
+    - name: wg-quick@wg-clients
+      ansible.builtin.systemd:
+        name: wg-quick@wg-clients
+        enabled: true
+        state: started
+
+- name: Экспорт клиентского профиля (vps_hop1) на контроллер
+  hosts: vps_hop1
+  become: true
+  tasks:
+    - name: Каталог out
+      ansible.builtin.file:
+        path: "{{ playbook_dir | dirname }}/out"
+        state: directory
+        mode: "0700"
+      delegate_to: localhost
+      become: false
+
+    - name: Данные для клиентского .conf
+      ansible.builtin.slurp:
+        src: "/etc/wireguard/keys/{{ wg_first_client_name }}.private"
+      register: sl_exp_priv
+    - name: PSK для экспорта
+      ansible.builtin.slurp:
+        src: "/etc/wireguard/keys/{{ wg_first_client_name }}.psk"
+      register: sl_exp_psk
+
+    - name: "out/{{ wg_first_client_name }}.conf"
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/templates/wg-client-export.conf.j2"
+        dest: "{{ playbook_dir | dirname }}/out/{{ wg_first_client_name }}.conf"
+        mode: "0600"
+      delegate_to: localhost
+      become: false
+      vars:
+        export_client_private_key: "{{ sl_exp_priv.content | b64decode | trim }}"
+        export_client_psk: "{{ sl_exp_psk.content | b64decode | trim }}"
+        export_server_public_key: "{{ hostvars['vps_hop1']['wg_clients_public_key'] }}"
+        vps_hop1_endpoint: "{{ hostvars['vps_hop1']['ansible_host'] }}"

@@ -1,0 +1,6 @@
+.ansible-tmp/
+*.retry
+out/
+inventory/hosts.yml
+.venv/
+venv/
